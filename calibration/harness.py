@@ -72,9 +72,13 @@ def fetch_observatory(host: str) -> dict[str, Any]:
         return json.load(resp)
 
 
-async def score_one(url: str, use_playwright: bool = False) -> dict[str, Any]:
+async def score_one(
+    url: str,
+    use_playwright: bool = False,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
     """Run the tool's recon + all checks against one URL."""
-    snapshot = await run_passive_recon(url, use_playwright=use_playwright)
+    snapshot = await run_passive_recon(url, transport=transport, use_playwright=use_playwright)
     results = {
         cid: run_single_check(cid, snapshot, idx)
         for idx, cid in enumerate(CHECK_DEFINITIONS, start=1)
@@ -92,15 +96,19 @@ async def score_one(url: str, use_playwright: bool = False) -> dict[str, Any]:
     }
 
 
-async def run_canary() -> int:
-    """Compare the tool's verdicts against the hand-written ground truth."""
+async def build_canary_payload(transport: httpx.AsyncBaseTransport | None = None) -> dict[str, Any]:
+    """Score every canary profile and return the payload written to canary_agreement.json.
+
+    With transport=None the canary server must be running at CANARY_BASE. Pass
+    httpx.ASGITransport(app=calibration.canary.app) to score in-process instead.
+    """
     rows: list[dict[str, Any]] = []
     agree = 0
     total = 0
 
     for name, profile in PROFILES.items():
         url = f"{CANARY_BASE}/canary/{name}"
-        scored = await score_one(url)
+        scored = await score_one(url, transport=transport)
         for cid, expected_status in profile.expected.items():
             actual = scored["results"][cid]["status"]
             total += 1
@@ -117,13 +125,22 @@ async def run_canary() -> int:
                 }
             )
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    payload = {
+    return {
         "corpus": "canary",
         "agreement": f"{agree}/{total}",
         "agreement_pct": round(100 * agree / total, 1) if total else 0.0,
         "rows": rows,
     }
+
+
+async def run_canary() -> int:
+    """Compare the tool's verdicts against the hand-written ground truth."""
+    payload = await build_canary_payload()
+    rows = payload["rows"]
+    agree = sum(int(row["agree"]) for row in rows)
+    total = len(rows)
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "canary_agreement.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
     print(f"CANARY agreement: {agree}/{total} ({payload['agreement_pct']}%)")
