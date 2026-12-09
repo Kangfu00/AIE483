@@ -193,12 +193,15 @@ def _check_security_headers(snapshot: ReconSnapshot, order_index: int) -> CheckR
         recommendations.append("เพิ่ม Referrer-Policy: strict-origin-when-cross-origin เพื่อจำกัดการส่ง URL ต้นทางข้ามโดเมน")
     if not perm_pol:
         recommendations.append("เพิ่ม Permissions-Policy เพื่อปิด API ที่ไม่จำเป็น เช่น camera, microphone, geolocation")
+    if not coop:
+        recommendations.append("เพิ่ม Cross-Origin-Opener-Policy: same-origin เพื่อแยกหน้าเว็บออกจากหน้าต่างต่างต้นทางที่เปิดถึงกัน")
 
     snippet = (
         "Content-Security-Policy: default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'\n"
         "X-Content-Type-Options: nosniff\n"
         "Referrer-Policy: strict-origin-when-cross-origin\n"
-        "Permissions-Policy: geolocation=(), microphone=(), camera=()"
+        "Permissions-Policy: geolocation=(), microphone=(), camera=()\n"
+        "Cross-Origin-Opener-Policy: same-origin"
     )
 
     return CheckResult(
