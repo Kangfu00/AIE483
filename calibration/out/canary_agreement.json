@@ -1,7 +1,7 @@
 {
   "corpus": "canary",
-  "agreement": "9/12",
-  "agreement_pct": 75.0,
+  "agreement": "11/12",
+  "agreement_pct": 91.7,
   "rows": [
     {
       "profile": "hardened",
@@ -31,17 +31,17 @@
       "profile": "missing_permissions_and_coop",
       "check": "security_headers",
       "expected": "warn",
-      "actual": "pass",
+      "actual": "warn",
       "score": 85,
-      "agree": false
+      "agree": true
     },
     {
       "profile": "missing_coop_only",
       "check": "security_headers",
       "expected": "warn",
-      "actual": "pass",
+      "actual": "warn",
       "score": 95,
-      "agree": false
+      "agree": true
     },
     {
       "profile": "bare",
