@@ -72,6 +72,40 @@
 ไม่เขียนว่า "หวังว่าจะช่วยได้นะ" หรือ "บอกได้เลยถ้าต้องการอะไร"
 ไม่บังคับความคิดให้เป็นสามข้อ
 
+## ไฟล์ผลใน `calibration/`
+
+ไฟล์ผลใน `calibration/` มีสองแบบ แต่ละแบบมีกฎของตัวเอง
+
+**ผลวัดของโค้ดปัจจุบัน** คือ `calibration/out/canary_agreement.json` ไฟล์นี้ต้องตรงกับโค้ดบน branch เสมอ
+
+- PR ที่เปลี่ยนคะแนนหรือสถานะของ check ใดก็ตาม ให้รัน canary ใหม่ แล้ว commit ไฟล์นี้ใน PR เดียวกัน
+- วิธีรัน: เปิด server ด้วย `python -m uvicorn calibration.canary:app --host 127.0.0.1 --port 8099` แล้วรัน `python -m calibration.harness canary`
+- harness เขียนทับไฟล์นี้ทุกครั้งที่รัน ถ้าไม่ได้ตั้งใจ commit ให้คืนไฟล์ด้วย `git checkout -- calibration/out/canary_agreement.json`
+
+**ผลการทดลองที่รันครั้งเดียว** คือ `calibration/REPORT.md`, `calibration/out/experiments.json` และ `calibration/out/remote_agreement.json` ไฟล์เหล่านี้บันทึกผลของการรันครั้งหนึ่ง
+
+- ห้ามรันใหม่ทับเพียงเพื่อให้ตัวเลขตรงกับโค้ดปัจจุบัน เช่น `exp_status_rule` ใน `calibration/experiments.py` เก็บสถานะจากโค้ดตอนรันไว้ในชื่อ `list_rule` ถ้ารันใหม่หลัง #5 ค่านี้จะมาจากกฎคะแนน และการเทียบสองกฎจะหายไป
+- ก่อนเปิด PR ที่เปลี่ยนคะแนนหรือสถานะ ให้ค้น `calibration/` หาตัวเลขและชื่อเคสที่ PR เปลี่ยน ตามกฎการค้นใน [`docs/REVIEW.md`](docs/REVIEW.md) หัวข้อคำอ้างว่าไม่มี
+- ถ้าเจอตัวเลขที่ไม่ตรงกับโค้ดแล้ว ให้เพิ่มบรรทัดกำกับใน `calibration/REPORT.md` ที่หัวข้อนั้น บอกว่าผลมาจาก commit ใด และ PR ใดเปลี่ยนผล
+
+## เทสต์
+
+เทสต์ใหม่ต้องล้มเมื่อเอาการแก้ออก ถ้าการแก้มีหลายส่วน ให้เอาออกทีละส่วน แต่ละครั้งต้องมีเทสต์ล้มอย่างน้อยหนึ่งตัว ใส่ผลนี้ไว้ใน PR
+
+`summarize_report` ใน `app/agent.py` สร้าง `priority_actions` ได้สองทาง
+
+- provider `offline` สร้างจาก `recommendations` ในโค้ด
+- LLM provider สร้างจากผลที่ `_call_llm_json` คืนมา และกลับไปใช้ทางแรกเมื่อ LLM ไม่คืน action หรือเกิด error
+
+เทสต์ที่ใช้ `AIConfigInput(provider="offline")` ครอบแค่ทางแรก งานที่ผลไปถึงผู้ใช้ผ่าน `summarize_report` ต้องทำข้อใดข้อหนึ่ง
+
+- เพิ่มเทสต์ที่ mock `_call_llm_json` แล้วตรวจว่า payload ที่ส่งให้ LLM มีข้อมูลที่แก้
+- เขียนในหัวข้อข้อจำกัดของ PR ว่าทาง LLM ยังไม่ได้ทดสอบ
+
+## คำแนะนำที่ให้ผู้ใช้
+
+ข้อความใน `recommendations` ที่ให้เพิ่ม header ซึ่งอาจทำให้ฟีเจอร์ของเว็บเสีย ต้องบอกผลข้างเคียงด้วย เช่น `Cross-Origin-Opener-Policy: same-origin` ตัดการเชื่อมกับ popup ต่างต้นทาง ทำให้ login ผ่าน OAuth popup หรือหน้าชำระเงินแบบ popup ใช้ไม่ได้ ถ้าเว็บใช้ popup แบบนี้ให้แนะนำ `same-origin-allow-popups`
+
 ## รีวิว
 
 ขั้นตอนรีวิวอยู่ใน [`docs/REVIEW.md`](docs/REVIEW.md)
