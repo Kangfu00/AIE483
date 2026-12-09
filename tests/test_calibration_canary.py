@@ -2,16 +2,20 @@
 
 AGENTS.md (section "ไฟล์ผลใน calibration/") says the file is a measurement of the
 current code and must be regenerated in any PR that changes a check's score or status.
-This test fails when it is not.
+This test fails when it is not, on ANY difference in the parsed JSON: top-level fields
+(`corpus`, `agreement`, `agreement_pct`) and every field of every row (`profile`,
+`check`, `expected`, `actual`, `score`, `agree`), plus row order. Key order and
+whitespace inside the file are not compared.
 
-How the "now" results are produced: the same recon + checks path that
-`calibration.harness.run_canary` uses, but the canary FastAPI app is called in-process
-through `httpx.ASGITransport`. No port, no server thread, no network. recon skips
-Playwright when a transport is given, which is also what the harness does for the
-committed file (`score_one` defaults to use_playwright=False).
+How the "now" payload is produced: `calibration.harness.build_canary_payload`, the same
+function `run_canary` uses to build the file it writes, with the canary FastAPI app
+called in-process through `httpx.ASGITransport`. No port, no server thread, no network.
+recon skips Playwright when a transport is given, which is also what the harness does
+for the committed file (`score_one` defaults to use_playwright=False).
 
-The URL host must stay loopback: `cookie_hygiene` returns warn/88 instead of pass/100
-for secure-less cookies only when the final URL is localhost over http.
+The URL host is `CANARY_BASE` (127.0.0.1) and must stay loopback: `cookie_hygiene`
+returns warn/88 instead of pass/100 for secure-less cookies only when the final URL is
+localhost over http.
 """
 
 from __future__ import annotations
@@ -19,13 +23,13 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
 import httpx
+import pytest
 
-from app.checks import CHECK_DEFINITIONS, run_single_check
-from app.recon import run_passive_recon
-from calibration.canary import PROFILES, app as canary_app
-from calibration.harness import CANARY_BASE
+from calibration.canary import app as canary_app
+from calibration.harness import build_canary_payload
 
 COMMITTED = Path(__file__).resolve().parents[1] / "calibration" / "out" / "canary_agreement.json"
 
@@ -35,48 +39,55 @@ REGENERATE = (
     "  2. python -m calibration.harness canary   (in a second terminal)"
 )
 
-Key = tuple[str, str]
-Verdict = tuple[str, int]
 
+def _describe_differences(committed: dict[str, Any], now: dict[str, Any]) -> list[str]:
+    """List every difference between two payloads, naming the row and field."""
+    lines: list[str] = []
 
-async def _score_profiles() -> dict[Key, Verdict]:
-    """Return {(profile, check): (status, score)} for every row the harness would write."""
-    transport = httpx.ASGITransport(app=canary_app)
-    now: dict[Key, Verdict] = {}
-    for name, profile in PROFILES.items():
-        snapshot = await run_passive_recon(
-            f"{CANARY_BASE}/canary/{name}", transport=transport, use_playwright=False
-        )
-        for idx, cid in enumerate(CHECK_DEFINITIONS, start=1):
-            if cid in profile.expected:
-                result = run_single_check(cid, snapshot, idx)
-                now[(name, cid)] = (result.status, result.score)
-    return now
+    for field in sorted((committed.keys() | now.keys()) - {"rows"}):
+        if committed.get(field, "<absent>") != now.get(field, "<absent>"):
+            lines.append(f"  {field}: file {committed.get(field, '<absent>')!r} != now {now.get(field, '<absent>')!r}")
 
+    def keyed(rows: list[dict[str, Any]]) -> dict[tuple[Any, Any], dict[str, Any]]:
+        return {(r.get("profile"), r.get("check")): r for r in rows}
 
-def _load_committed() -> dict[Key, Verdict]:
-    rows = json.loads(COMMITTED.read_text(encoding="utf-8"))["rows"]
-    committed = {(r["profile"], r["check"]): (r["actual"], r["score"]) for r in rows}
-    assert len(committed) == len(rows), "canary_agreement.json has duplicate (profile, check) rows"
-    return committed
+    file_rows, now_rows = committed.get("rows", []), now.get("rows", [])
+    file_by_key, now_by_key = keyed(file_rows), keyed(now_rows)
+    if len(file_by_key) != len(file_rows):
+        lines.append("  rows: the file has duplicate (profile, check) rows")
+
+    for key in file_by_key.keys() - now_by_key.keys():
+        lines.append(f"  row {key[0]} / {key[1]}: in file, not produced by current code")
+    for key in now_by_key.keys() - file_by_key.keys():
+        lines.append(f"  row {key[0]} / {key[1]}: produced by current code, missing from file")
+    for key in file_by_key.keys() & now_by_key.keys():
+        f_row, n_row = file_by_key[key], now_by_key[key]
+        for field in sorted(f_row.keys() | n_row.keys()):
+            if f_row.get(field, "<absent>") != n_row.get(field, "<absent>"):
+                lines.append(
+                    f"  row {key[0]} / {key[1]}: {field} file {f_row.get(field, '<absent>')!r}"
+                    f" != now {n_row.get(field, '<absent>')!r}"
+                )
+
+    lines.sort()
+    shared_in_file_order = [k for k in file_by_key if k in now_by_key]
+    shared_in_now_order = [k for k in now_by_key if k in file_by_key]
+    if shared_in_file_order != shared_in_now_order:
+        lines.append("  rows: order differs from what the harness writes (PROFILES order)")
+    return lines
 
 
 def test_canary_agreement_file_matches_current_code() -> None:
-    committed = _load_committed()
-    now = asyncio.run(_score_profiles())
+    committed = json.loads(COMMITTED.read_text(encoding="utf-8"))
+    now = asyncio.run(build_canary_payload(transport=httpx.ASGITransport(app=canary_app)))
 
-    problems: list[str] = []
-    for key in sorted(committed.keys() - now.keys()):
-        problems.append(f"  {key[0]} / {key[1]}: in file (status/score {committed[key]}), not produced by current code")
-    for key in sorted(now.keys() - committed.keys()):
-        problems.append(f"  {key[0]} / {key[1]}: produced by current code ({now[key]}), missing from file")
-    for key in sorted(committed.keys() & now.keys()):
-        if committed[key] != now[key]:
-            problems.append(f"  {key[0]} / {key[1]}: file {committed[key]} != now {now[key]}  (status, score)")
-
-    assert not problems, (
-        f"{COMMITTED.name} is out of date: {len(problems)} row(s) differ.\n"
-        + "\n".join(problems)
-        + "\n\n"
-        + REGENERATE
-    )
+    differences = _describe_differences(committed, now)
+    if committed != now and not differences:
+        differences = ["  payloads differ in a way the row/field listing did not name"]
+    if differences:
+        report = "\n".join(differences)
+        pytest.fail(
+            f"{COMMITTED.name} is out of date: {len(differences)} difference(s).\n"
+            f"{report}\n\n{REGENERATE}",
+            pytrace=False,
+        )
