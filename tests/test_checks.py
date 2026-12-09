@@ -8,10 +8,11 @@ import itertools
 import httpx
 import pytest
 
+from app.agent import summarize_report
 from app.checks import CHECK_DEFINITIONS, run_single_check
 from app.config import normalize_and_validate_url
 from app.main import app
-from app.models import CheckResult, ReconSnapshot
+from app.models import AIConfigInput, CheckResult, ReconSnapshot
 from app.recon import run_passive_recon
 from app.report import build_security_report, calculate_overall_score, report_to_markdown
 
@@ -177,3 +178,42 @@ def test_security_headers_no_pass_below_threshold_any_combination() -> None:
                 headers["content-security-policy"] = "default-src 'self' 'unsafe-inline'"
             result = _headers_result(headers)
             assert not (result.status == "pass" and result.score < 96), (headers, result.score)
+
+
+# --- a missing COOP must come with a way to fix it (issue #6) -----------------
+
+_COOP = "cross-origin-opener-policy"
+
+
+def _headers_without(*dropped: str) -> CheckResult:
+    return _headers_result({k: v for k, v in _FULL_HEADERS.items() if k not in dropped})
+
+
+@pytest.mark.parametrize("dropped", [(_COOP,), ("permissions-policy", _COOP)])
+def test_security_headers_missing_coop_is_recommended(dropped: tuple[str, ...]) -> None:
+    result = _headers_without(*dropped)
+    assert any("Cross-Origin-Opener-Policy" in r for r in result.recommendations)
+
+    coop_present = _headers_without("permissions-policy")
+    assert not any("Cross-Origin-Opener-Policy" in r for r in coop_present.recommendations)
+
+
+def test_security_headers_remediation_snippet_has_coop_line() -> None:
+    snippet = _headers_without(_COOP).remediation_snippet
+    assert snippet is not None
+    assert "Cross-Origin-Opener-Policy: same-origin" in snippet.splitlines()
+
+
+def test_missing_coop_only_yields_a_concrete_priority_action() -> None:
+    result = _headers_without(_COOP)
+    _, _, _, priority_actions, _ = asyncio.run(
+        summarize_report(
+            target_url="http://127.0.0.1/",
+            overall_score=result.score,
+            grade="A",
+            results=[result],
+            ai_config=AIConfigInput(provider="offline"),
+        )
+    )
+    assert not any("รักษามาตรฐาน" in a for a in priority_actions), priority_actions
+    assert any("Cross-Origin-Opener-Policy" in a for a in priority_actions), priority_actions
